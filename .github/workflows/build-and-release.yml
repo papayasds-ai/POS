@@ -1,0 +1,377 @@
+name: Build & Release POS/KDS
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (e.g., v1.2.0)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  FLUTTER_VERSION: '3.19.6'
+  APP_NAME: 'restaurant_pos_kds'
+
+jobs:
+  # ============================================================
+  # WINDOWS BUILD
+  # ============================================================
+  build-windows:
+    name: Build Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_path: ${{ steps.upload.outputs.artifact_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Setup Visual Studio
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '2022'
+          vs-edition: 'community'
+
+      - name: Install dependencies
+        run: flutter pub get
+        working-directory: .
+
+      - name: Generate code (Drift)
+        run: dart run build_runner build --delete-conflicting-outputs
+        working-directory: .
+
+      - name: Build Windows Release
+        run: flutter build windows --release --no-tree-shake-icons
+        working-directory: .
+
+      - name: Prepare Windows artifacts
+        run: |
+          mkdir build_output
+          cp -r build/windows/x64/runner/Release/* build_output/
+          # Create launcher scripts
+          echo '@echo off' > build_output/launch_pos.bat
+          echo 'start "" "%~dp0restaurant_pos_kds.exe"' >> build_output/launch_pos.bat
+          echo '@echo off' > build_output/launch_kds.bat
+          echo 'start "" "%~dp0restaurant_pos_kds.exe" --kds' >> build_output/launch_kds.bat
+          # Create install script
+          echo '@echo off' > build_output/install.bat
+          echo 'echo Installing Restaurant POS ^& KDS...' >> build_output/install.bat
+          echo 'mkdir "%USERPROFILE%\Desktop\Restaurant POS" 2>nul' >> build_output/install.bat
+          echo 'xcopy /E /I /Y "%~dp0*" "%USERPROFILE%\Desktop\Restaurant POS\"' >> build_output/install.bat
+          echo 'echo Installation complete! Check Desktop.' >> build_output/install.bat
+          echo 'pause' >> build_output/install.bat
+
+      - name: Create Windows ZIP
+        run: |
+          cd build_output
+          7z a -r "../${{ env.APP_NAME }}-windows-${{ github.run_number }}.zip" .
+
+      - name: Upload Windows Artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ env.APP_NAME }}
+          path: ${{ env.APP_NAME }}-windows-${{ github.run_number }}.zip
+          retention-days: 30
+
+  # ============================================================
+  # ANDROID BUILD
+  # ============================================================
+  build-android:
+    name: Build Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_path: ${{ steps.upload.outputs.artifact_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Install dependencies
+        run: flutter pub get
+        working-directory: .
+
+      - name: Generate code (Drift)
+        run: dart run build_runner build --delete-conflicting-outputs
+        working-directory: .
+
+      - name: Build Android APKs (split per ABI)
+        run: flutter build apk --release --split-per-abi --no-tree-shake-icons
+        working-directory: .
+
+      - name: Prepare Android artifacts
+        run: |
+          mkdir -p build_output/android
+          cp build/app/outputs/flutter-apk/*.apk build_output/android/
+          # Rename APKs for clarity
+          cd build_output/android
+          for f in *.apk; do
+            if [[ "$f" == *"arm64"* ]]; then mv "$f" "${{ env.APP_NAME }}-arm64-v8a.apk";
+            elif [[ "$f" == *"armeabi"* ]]; then mv "$f" "${{ env.APP_NAME }}-armeabi-v7a.apk";
+            elif [[ "$f" == *"x86_64"* ]]; then mv "$f" "${{ env.APP_NAME }}-x86_64.apk";
+            fi
+          done
+
+      - name: Create Android ZIP
+        run: |
+          cd build_output
+          zip -r "../${{ env.APP_NAME }}-android-${{ github.run_number }}.zip" android/
+
+      - name: Upload Android Artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ env.APP_NAME }}
+          path: ${{ env.APP_NAME }}-android-${{ github.run_number }}.zip
+          retention-days: 30
+
+  # ============================================================
+  # CREATE RELEASE
+  # ============================================================
+  create-release:
+    name: Create GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    outputs:
+      release_id: ${{ steps.create_release.outputs.release_id }}
+      release_url: ${{ steps.create_release.outputs.html_url }}
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-${{ env.APP_NAME }}
+          path: artifacts/windows
+
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-${{ env.APP_NAME }}
+          path: artifacts/android
+
+      - name: Extract artifacts
+        run: |
+          mkdir -p release_assets
+          unzip -o artifacts/windows/*.zip -d release_assets/windows/
+          unzip -o artifacts/android/*.zip -d release_assets/android/
+          # Flatten structure
+          find release_assets -name "*.exe" -o -name "*.apk" -o -name "*.bat" | while read f; do
+            cp "$f" release_assets/
+          done
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          git log --oneline --pretty=format:"- %s (%an)" $(git describe --tags --abbrev=0 HEAD^)..HEAD 2>/dev/null || echo "- Initial release" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version }}" ]; then
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create Release
+        id: create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: Release ${{ steps.version.outputs.version }}
+          body: |
+            ## Restaurant POS & KDS ${{ steps.version.outputs.version }}
+
+            ### Changes
+            ${{ steps.changelog.outputs.changelog }}
+
+            ### Downloads
+            - **Windows**: `restaurant_pos_kds.exe` (run `launch_pos.bat` for POS, `launch_kds.bat` for Kitchen Display)
+            - **Android**:
+              - `restaurant_pos_kds-arm64-v8a.apk` (modern 64-bit devices)
+              - `restaurant_pos_kds-armeabi-v7a.apk` (older 32-bit devices)
+              - `restaurant_pos_kds-x86_64.apk` (emulators/Intel devices)
+
+            ### Installation
+            **Windows**: Extract ZIP, run `install.bat` or copy folder to desired location.
+
+            **Android**: Enable "Install from unknown sources", install appropriate APK.
+
+            ### OTA Updates
+            This release supports Over-The-Air updates. The app will check for updates on startup.
+          draft: false
+          prerelease: ${{ github.event.inputs.prerelease || false }}
+          files: |
+            release_assets/*.exe
+            release_assets/*.apk
+            release_assets/*.bat
+          generate_release_notes: false
+
+  # ============================================================
+  # OTA MANIFEST UPDATE
+  # ============================================================
+  update-ota-manifest:
+    name: Update OTA Manifest
+    needs: create-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Generate OTA manifest
+        id: manifest
+        run: |
+          VERSION="${{ needs.create-release.outputs.release_id }}"
+          TAG="${{ needs.create-release.outputs.tag_name }}"
+          RELEASE_URL="${{ needs.create-release.outputs.release_url }}"
+
+          # Get asset URLs from release
+          ASSETS_JSON=$(gh release view "$TAG" --json assets --jq '.assets')
+
+          WINDOWS_URL=$(echo "$ASSETS_JSON" | jq -r '.[] | select(.name | endswith(".exe")) | .url')
+          ARM64_URL=$(echo "$ASSETS_JSON" | jq -r '.[] | select(.name | test("arm64")) | .url')
+          ARMV7_URL=$(echo "$ASSETS_JSON" | jq -r '.[] | select(.name | test("armeabi")) | .url')
+          X86_URL=$(echo "$ASSETS_JSON" | jq -r '.[] | select(.name | test("x86_64")) | .url')
+
+          cat > ota_manifest.json << EOF
+          {
+            "version": "$TAG",
+            "release_url": "$RELEASE_URL",
+            "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "platforms": {
+              "windows": {
+                "url": "$WINDOWS_URL",
+                "filename": "restaurant_pos_kds.exe",
+                "launchers": ["launch_pos.bat", "launch_kds.bat", "install.bat"],
+                "min_version": "10.0.17763"
+              },
+              "android": {
+                "arm64_v8a": { "url": "$ARM64_URL", "filename": "restaurant_pos_kds-arm64-v8a.apk", "min_api": 21 },
+                "armeabi_v7a": { "url": "$ARMV7_URL", "filename": "restaurant_pos_kds-armeabi-v7a.apk", "min_api": 21 },
+                "x86_64": { "url": "$X86_URL", "filename": "restaurant_pos_kds-x86_64.apk", "min_api": 21 }
+              }
+            },
+            "changelog": "${{ steps.create-release.outputs.body }}",
+            "mandatory": false,
+            "signature": ""
+          }
+          EOF
+
+          cat ota_manifest.json
+
+      - name: Commit OTA manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Create/update ota branch
+          git checkout -B ota-manifest
+          cp ota_manifest.json ota_manifest.json
+          git add ota_manifest.json
+          git commit -m "chore: update OTA manifest for ${{ needs.create-release.outputs.tag_name }}" || echo "No changes"
+          git push -f origin ota-manifest
+
+  # ============================================================
+  # CLEANUP OLD RELEASES
+  # ============================================================
+  cleanup-old-releases:
+    name: Cleanup Old Releases
+    needs: create-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.prerelease != 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Delete old releases (keep latest 5)
+        uses: dev-drprasad/delete-older-releases@v0.3.4
+        with:
+          keep_latest: 5
+          delete_tags: true
+          delete_tag_prefix: 'v'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Delete old workflow runs (keep latest 10)
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          retain_days: 30
+          keep_minimum_runs: 10
+
+  # ============================================================
+  # NOTIFY (Optional - Slack, Discord, Email)
+  # ============================================================
+  notify:
+    name: Notify
+    needs: [create-release, update-ota-manifest, cleanup-old-releases]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Success notification
+        if: success()
+        run: |
+          echo "✅ Release ${{ needs.create-release.outputs.tag_name }} published successfully!"
+          echo "🔗 Release: ${{ needs.create-release.outputs.release_url }}"
+          echo "📱 OTA Manifest updated on ota-manifest branch"
+          echo "🧹 Old releases cleaned up"
+
+      - name: Failure notification
+        if: failure()
+        run: |
+          echo "❌ Build/Release failed"
+          echo "Check workflow logs for details"

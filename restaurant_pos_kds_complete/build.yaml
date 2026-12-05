@@ -1,0 +1,14 @@
+targets:
+  $default:
+    builders:
+      drift_dev:
+        options:
+          drift_options:
+            # Verify that all queries are valid at compile time
+            verify_query_imports: true
+            # Generate companion classes for easier inserts
+            generate_companions: true
+            # Generate data classes for type-safe results
+            generate_data_classes: true
+            # Generate selectable classes for complex queries
+            generate_selectable: true
