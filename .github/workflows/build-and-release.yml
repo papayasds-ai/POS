@@ -21,7 +21,7 @@ permissions:
   packages: write
 
 env:
-  FLUTTER_VERSION: '3.19.6'
+  FLUTTER_VERSION: '3.22.0'
   APP_NAME: 'restaurant_pos_kds'
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
   build-windows:
     name: Build Windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       artifact_path: ${{ steps.upload.outputs.artifact_url }}
     steps:
@@ -53,17 +53,31 @@ jobs:
           vs-version: '2022'
           vs-edition: 'community'
 
+      - name: Verify Flutter
+        run: |
+          flutter --version
+          flutter doctor -v
+
       - name: Install dependencies
         run: flutter pub get
         working-directory: .
 
       - name: Generate code (Drift)
-        run: dart run build_runner build --delete-conflicting-outputs
+        run: |
+          dart run build_runner build --delete-conflicting-outputs
         working-directory: .
+        continue-on-error: true
 
       - name: Build Windows Release
-        run: flutter build windows --release --no-tree-shake-icons
+        run: |
+          flutter build windows --release --no-tree-shake-icons
         working-directory: .
+        continue-on-error: false
+
+      - name: Verify build output
+        run: |
+          ls -la build/windows/x64/runner/Release/
+          test -f build/windows/x64/runner/Release/${{ env.APP_NAME }}.exe
 
       - name: Prepare Windows artifacts
         run: |
@@ -71,9 +85,9 @@ jobs:
           cp -r build/windows/x64/runner/Release/* build_output/
           # Create launcher scripts
           echo '@echo off' > build_output/launch_pos.bat
-          echo 'start "" "%~dp0restaurant_pos_kds.exe"' >> build_output/launch_pos.bat
+          echo 'start "" "%~dp0${{ env.APP_NAME }}.exe"' >> build_output/launch_pos.bat
           echo '@echo off' > build_output/launch_kds.bat
-          echo 'start "" "%~dp0restaurant_pos_kds.exe" --kds' >> build_output/launch_kds.bat
+          echo 'start "" "%~dp0${{ env.APP_NAME }}.exe" --kds' >> build_output/launch_kds.bat
           # Create install script
           echo '@echo off' > build_output/install.bat
           echo 'echo Installing Restaurant POS ^& KDS...' >> build_output/install.bat
@@ -101,7 +115,7 @@ jobs:
   build-android:
     name: Build Android
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       artifact_path: ${{ steps.upload.outputs.artifact_url }}
     steps:
@@ -124,17 +138,36 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
+      - name: Accept Android licenses
+        run: |
+          yes | flutter doctor --android-licenses
+        continue-on-error: true
+
+      - name: Verify Flutter
+        run: |
+          flutter --version
+          flutter doctor -v
+
       - name: Install dependencies
         run: flutter pub get
         working-directory: .
 
       - name: Generate code (Drift)
-        run: dart run build_runner build --delete-conflicting-outputs
+        run: |
+          dart run build_runner build --delete-conflicting-outputs
         working-directory: .
+        continue-on-error: true
 
       - name: Build Android APKs (split per ABI)
-        run: flutter build apk --release --split-per-abi --no-tree-shake-icons
+        run: |
+          flutter build apk --release --split-per-abi --no-tree-shake-icons
         working-directory: .
+        continue-on-error: false
+
+      - name: Verify build output
+        run: |
+          ls -la build/app/outputs/flutter-apk/
+          test -f build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
       - name: Prepare Android artifacts
         run: |
@@ -148,6 +181,7 @@ jobs:
             elif [[ "$f" == *"x86_64"* ]]; then mv "$f" "${{ env.APP_NAME }}-x86_64.apk";
             fi
           done
+          ls -la
 
       - name: Create Android ZIP
         run: |
@@ -196,6 +230,7 @@ jobs:
           find release_assets -name "*.exe" -o -name "*.apk" -o -name "*.bat" | while read f; do
             cp "$f" release_assets/
           done
+          ls -la release_assets/
 
       - name: Generate changelog
         id: changelog
@@ -262,15 +297,9 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download release assets
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
       - name: Generate OTA manifest
         id: manifest
         run: |
-          VERSION="${{ needs.create-release.outputs.release_id }}"
           TAG="${{ needs.create-release.outputs.tag_name }}"
           RELEASE_URL="${{ needs.create-release.outputs.release_url }}"
 
@@ -300,7 +329,7 @@ jobs:
                 "x86_64": { "url": "$X86_URL", "filename": "restaurant_pos_kds-x86_64.apk", "min_api": 21 }
               }
             },
-            "changelog": "${{ steps.create-release.outputs.body }}",
+            "changelog": "${{ needs.create-release.outputs.body }}",
             "mandatory": false,
             "signature": ""
           }
@@ -354,7 +383,7 @@ jobs:
           keep_minimum_runs: 10
 
   # ============================================================
-  # NOTIFY (Optional - Slack, Discord, Email)
+  # NOTIFY
   # ============================================================
   notify:
     name: Notify
