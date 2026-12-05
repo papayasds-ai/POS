@@ -25,9 +25,6 @@ env:
   APP_NAME: 'restaurant_pos_kds'
 
 jobs:
-  # ============================================================
-  # WINDOWS BUILD
-  # ============================================================
   build-windows:
     name: Build Windows
     runs-on: windows-latest
@@ -36,7 +33,7 @@ jobs:
       artifact_path: ${{ steps.upload.outputs.artifact_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.0
         with:
           fetch-depth: 0
 
@@ -47,11 +44,11 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Setup Visual Studio
+      - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
         with:
           vs-version: '2022'
-          vs-edition: 'community'
+          msbuild-architecture: 'x64'
 
       - name: Verify Flutter
         run: |
@@ -83,12 +80,10 @@ jobs:
         run: |
           mkdir build_output
           cp -r build/windows/x64/runner/Release/* build_output/
-          # Create launcher scripts
           echo '@echo off' > build_output/launch_pos.bat
           echo 'start "" "%~dp0${{ env.APP_NAME }}.exe"' >> build_output/launch_pos.bat
           echo '@echo off' > build_output/launch_kds.bat
           echo 'start "" "%~dp0${{ env.APP_NAME }}.exe" --kds' >> build_output/launch_kds.bat
-          # Create install script
           echo '@echo off' > build_output/install.bat
           echo 'echo Installing Restaurant POS ^& KDS...' >> build_output/install.bat
           echo 'mkdir "%USERPROFILE%\Desktop\Restaurant POS" 2>nul' >> build_output/install.bat
@@ -109,9 +104,6 @@ jobs:
           path: ${{ env.APP_NAME }}-windows-${{ github.run_number }}.zip
           retention-days: 30
 
-  # ============================================================
-  # ANDROID BUILD
-  # ============================================================
   build-android:
     name: Build Android
     runs-on: ubuntu-latest
@@ -120,7 +112,7 @@ jobs:
       artifact_path: ${{ steps.upload.outputs.artifact_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.0
         with:
           fetch-depth: 0
 
@@ -132,7 +124,7 @@ jobs:
           cache: true
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -173,7 +165,6 @@ jobs:
         run: |
           mkdir -p build_output/android
           cp build/app/outputs/flutter-apk/*.apk build_output/android/
-          # Rename APKs for clarity
           cd build_output/android
           for f in *.apk; do
             if [[ "$f" == *"arm64"* ]]; then mv "$f" "${{ env.APP_NAME }}-arm64-v8a.apk";
@@ -196,9 +187,6 @@ jobs:
           path: ${{ env.APP_NAME }}-android-${{ github.run_number }}.zip
           retention-days: 30
 
-  # ============================================================
-  # CREATE RELEASE
-  # ============================================================
   create-release:
     name: Create GitHub Release
     needs: [build-windows, build-android]
@@ -226,7 +214,6 @@ jobs:
           mkdir -p release_assets
           unzip -o artifacts/windows/*.zip -d release_assets/windows/
           unzip -o artifacts/android/*.zip -d release_assets/android/
-          # Flatten structure
           find release_assets -name "*.exe" -o -name "*.apk" -o -name "*.bat" | while read f; do
             cp "$f" release_assets/
           done
@@ -282,9 +269,6 @@ jobs:
             release_assets/*.bat
           generate_release_notes: false
 
-  # ============================================================
-  # OTA MANIFEST UPDATE
-  # ============================================================
   update-ota-manifest:
     name: Update OTA Manifest
     needs: create-release
@@ -292,7 +276,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.0
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -303,7 +287,6 @@ jobs:
           TAG="${{ needs.create-release.outputs.tag_name }}"
           RELEASE_URL="${{ needs.create-release.outputs.release_url }}"
 
-          # Get asset URLs from release
           ASSETS_JSON=$(gh release view "$TAG" --json assets --jq '.assets')
 
           WINDOWS_URL=$(echo "$ASSETS_JSON" | jq -r '.[] | select(.name | endswith(".exe")) | .url')
@@ -341,17 +324,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # Create/update ota branch
           git checkout -B ota-manifest
           cp ota_manifest.json ota_manifest.json
           git add ota_manifest.json
           git commit -m "chore: update OTA manifest for ${{ needs.create-release.outputs.tag_name }}" || echo "No changes"
           git push -f origin ota-manifest
 
-  # ============================================================
-  # CLEANUP OLD RELEASES
-  # ============================================================
   cleanup-old-releases:
     name: Cleanup Old Releases
     needs: create-release
@@ -360,7 +338,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.prerelease != 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.0
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -382,9 +360,6 @@ jobs:
           retain_days: 30
           keep_minimum_runs: 10
 
-  # ============================================================
-  # NOTIFY
-  # ============================================================
   notify:
     name: Notify
     needs: [create-release, update-ota-manifest, cleanup-old-releases]
@@ -394,13 +369,13 @@ jobs:
       - name: Success notification
         if: success()
         run: |
-          echo "✅ Release ${{ needs.create-release.outputs.tag_name }} published successfully!"
-          echo "🔗 Release: ${{ needs.create-release.outputs.release_url }}"
-          echo "📱 OTA Manifest updated on ota-manifest branch"
-          echo "🧹 Old releases cleaned up"
+          echo "Release ${{ needs.create-release.outputs.tag_name }} published successfully!"
+          echo "Release: ${{ needs.create-release.outputs.release_url }}"
+          echo "OTA Manifest updated on ota-manifest branch"
+          echo "Old releases cleaned up"
 
       - name: Failure notification
         if: failure()
         run: |
-          echo "❌ Build/Release failed"
+          echo "Build/Release failed"
           echo "Check workflow logs for details"
