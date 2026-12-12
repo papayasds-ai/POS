@@ -1,0 +1,14 @@
+{
+  "client_id": "a00f0e49-0e72-4c48-9e8c-83e87c9aa413",
+  "authorization_user_agent": "DEFAULT",
+  "redirect_uri": "msauth://com.restaurant.pos/r5OwWa3tFLl2cPhEO3GaAlLFGhU%3D",
+  "broker_redirect_uri_registered": false,
+  "account_mode": "MULTIPLE",
+  "authorities": [
+    {
+      "type": "AAD",
+      "audience": { "type": "PersonalMicrosoftAccount" },
+      "default": true
+    }
+  ]
+}
