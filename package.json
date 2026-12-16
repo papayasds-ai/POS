@@ -1,6 +1,6 @@
 {
   "name": "restaurant-pos",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Restaurant POS",
   "main": "electron-main.js",
   "scripts": {
